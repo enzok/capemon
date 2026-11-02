@@ -199,6 +199,7 @@ struct {
 } g_hkcu;
 
 void hkcu_init(void);
+void restore_ntdll_protect(void);
 
 char *ensure_absolute_ascii_path(char *out, const char *in);
 wchar_t *ensure_absolute_unicode_path(wchar_t *out, const wchar_t *in);
@@ -273,8 +274,6 @@ void specialname_map_init(void);
 char *convert_address_to_dll_name_and_offset(ULONG_PTR addr, unsigned int *offset);
 BOOL is_wow64_process(void);
 int is_wow64_fs_redirection_disabled(void);
-
-void set_dll_of_interest(ULONG_PTR BaseAddress);
 
 PCHAR get_exe_basename(PCHAR ModulePath);
 PWCHAR get_dll_basename(PWCHAR ModulePath);
