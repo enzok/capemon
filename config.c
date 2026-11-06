@@ -71,12 +71,17 @@ void parse_config_line(char* line)
 		*p = 0;
 		vallen = (unsigned int)strlen(value);
 		if (!strcmp(key, "pipe")) {
-			for (i = 0; i < vallen; i++)
+			// the line buffer is 32768 bytes; pipe_name is MAX_PATH wchars
+			unsigned int n = vallen;
+			if (n > ARRAYSIZE(g_config.pipe_name) - 1)
+				n = ARRAYSIZE(g_config.pipe_name) - 1;
+			for (i = 0; i < n; i++)
 				g_config.pipe_name[i] = (wchar_t)(unsigned short)value[i];
+			g_config.pipe_name[n] = L'\0';
 		}
 		else if (!strcmp(key, "logserver")) {
 			strncpy(g_config.logserver, value,
-				ARRAYSIZE(g_config.logserver));
+				ARRAYSIZE(g_config.logserver) - 1);
 		}
 		else if (!strcmp(key, "results")) {
 			memset(g_config.results, 0, MAX_PATH);
@@ -111,15 +116,17 @@ void parse_config_line(char* line)
 			g_config.referrer = strdup(value);
 		}
 		else if (!strcmp(key, "analyzer")) {
-			strncpy(g_config.analyzer, value, ARRAYSIZE(g_config.analyzer)-1);
+			strncpy(g_config.analyzer, value, ARRAYSIZE(g_config.analyzer) - 1);
+			g_config.analyzer[ARRAYSIZE(g_config.analyzer) - 1] = '\0';
 			for (i = 0; i < ARRAYSIZE(g_config.analyzer); i++)
 				g_config.w_analyzer[i] = (wchar_t)(unsigned short)g_config.analyzer[i];
-			wcscpy(g_config.dllpath, g_config.w_analyzer);
+			wcsncpy(g_config.dllpath, g_config.w_analyzer, ARRAYSIZE(g_config.dllpath) - 1);
+			g_config.dllpath[ARRAYSIZE(g_config.dllpath) - 1] = L'\0';
 			if (wcslen(g_config.dllpath) < ARRAYSIZE(g_config.dllpath) - 5)
 				wcscat(g_config.dllpath, L"\\dll\\");
 		}
 		else if (!strcmp(key, "shutdown-mutex")) {
-			strncpy(g_config.shutdown_mutex, value, ARRAYSIZE(g_config.shutdown_mutex));
+			strncpy(g_config.shutdown_mutex, value, ARRAYSIZE(g_config.shutdown_mutex) - 1);
 		}
 		else if (!strcmp(key, "first-process")) {
 			g_config.first_process = value[0] == '1';
@@ -209,7 +216,7 @@ void parse_config_line(char* line)
 			g_config.force_flush = atoi(value);
 		}
 		else if (!strcmp(key, "terminate-event")) {
-			strncpy(g_config.terminate_event_name, value, ARRAYSIZE(g_config.terminate_event_name));
+			strncpy(g_config.terminate_event_name, value, ARRAYSIZE(g_config.terminate_event_name) - 1);
 		}
 		else if (!strcmp(key, "no-stealth")) { // Set to 1 to disable anti-anti-VM/sandbox code enabled by default.
 			g_config.no_stealth = value[0] == '1';
@@ -1101,12 +1108,15 @@ void parse_config_line(char* line)
 		}
 		else if (!stricmp(key, "procname0")) {
 			procname0 = calloc(1, MAX_PATH);
-			strncpy(procname0, value, strlen(value));
+			if (procname0)
+				strncpy(procname0, value, MAX_PATH - 1);
 			DebugOutput("Config: procname0 set to %s.", value);
 		}
 		else if (!stricmp(key, "break-on-return")) { //Sets breakpoints on the return address(es) from a colon-separated list of APIs
 			g_config.debugger = 1;
-			strncpy(g_config.break_on_return, value, ARRAYSIZE(g_config.break_on_return));
+			// stricmp'd on every hooked API call, so a missing NUL is an
+			// out-of-bounds read per call
+			strncpy(g_config.break_on_return, value, ARRAYSIZE(g_config.break_on_return) - 1);
 			DebugOutput("Config: Break-on-return set to %s.", g_config.break_on_return);
 			g_config.break_on_return_set = TRUE;
 		}
@@ -1159,32 +1169,32 @@ void parse_config_line(char* line)
 		}
 		else if (!stricmp(key, "typestring")) {
 			memset(g_config.typestring, 0, MAX_PATH);
-			strncpy(g_config.typestring, value, strlen(value));
+			strncpy(g_config.typestring, value, ARRAYSIZE(g_config.typestring) - 1);
 			DebugOutput("Config: typestring set to %s", g_config.typestring);
 		}
 		else if (!stricmp(key, "typestring0")) {
 			memset(g_config.typestring0, 0, MAX_PATH);
-			strncpy(g_config.typestring0, value, strlen(value));
+			strncpy(g_config.typestring0, value, ARRAYSIZE(g_config.typestring0) - 1);
 			DebugOutput("Config: typestring0 set to %s", g_config.typestring0);
 		}
 		else if (!stricmp(key, "typestring1")) {
 			memset(g_config.typestring1, 0, MAX_PATH);
-			strncpy(g_config.typestring1, value, strlen(value));
+			strncpy(g_config.typestring1, value, ARRAYSIZE(g_config.typestring1) - 1);
 			DebugOutput("Config: typestring1 set to %s", g_config.typestring1);
 		}
 		else if (!stricmp(key, "typestring2")) {
 			memset(g_config.typestring2, 0, MAX_PATH);
-			strncpy(g_config.typestring2, value, strlen(value));
+			strncpy(g_config.typestring2, value, ARRAYSIZE(g_config.typestring2) - 1);
 			DebugOutput("Config: typestring2 set to %s", g_config.typestring2);
 		}
 		else if (!stricmp(key, "typestring3")) {
 			memset(g_config.typestring3, 0, MAX_PATH);
-			strncpy(g_config.typestring3, value, strlen(value));
+			strncpy(g_config.typestring3, value, ARRAYSIZE(g_config.typestring3) - 1);
 			DebugOutput("Config: typestring3 set to %s", g_config.typestring3);
 		}
 		else if (!stricmp(key, "str")) {
 			memset(g_config.str, 0, MAX_PATH);
-			strncpy((char*)g_config.str, value, strlen(value));
+			strncpy((char*)g_config.str, value, ARRAYSIZE(g_config.str) - 1);
 			DebugOutput("Config: Search string set to %s", g_config.str);
 			if (strlen((char*)g_config.str))
 				g_config.no_logs = 2;
@@ -1441,6 +1451,20 @@ void parse_config_line(char* line)
 			if (g_config.break_on_jit)
 				DebugOutput("Break on .NET JIT native code enabled.\n");
 		}
+		else if (!stricmp(key, "dotnet-api-trace")) {
+			g_config.dotnet_api_trace = value[0] == '1';
+			if (g_config.dotnet_api_trace) {
+				// software breakpoints are dispatched by CAPEExceptionFilter, which
+				// is only installed when the debugger is initialised
+				g_config.debugger = 1;
+				DebugOutput(".NET API tracing enabled.\n");
+			}
+		}
+		else if (!stricmp(key, "dotnet-api-strings")) {
+			g_config.dotnet_api_strings = value[0] == '1';
+			if (g_config.dotnet_api_strings)
+				DebugOutput(".NET API tracing: string helpers enabled.\n");
+		}
 		else if (!stricmp(key, "interactive")) {
 			if (!g_config.interactive)
 				g_config.interactive = value[0] == '1';
@@ -1467,6 +1491,34 @@ void parse_config_line(char* line)
 			if (g_config.hook_watch)
 				DebugOutput("Config: Hook watch enabled.\n");
 		}
+		else if (!stricmp(key, "wmi-board-vendor")) {
+			strncpy_s(g_config.board_vendor, _countof(g_config.board_vendor), value, _TRUNCATE);
+			DebugOutput("Config: WMI board vendor set to %s.\n", g_config.board_vendor);
+		}
+		else if (!stricmp(key, "wmi-board-product")) {
+			strncpy_s(g_config.board_product, _countof(g_config.board_product), value, _TRUNCATE);
+			DebugOutput("Config: WMI board product set to %s.\n", g_config.board_product);
+		}
+		else if (!stricmp(key, "wmi-board-serial")) {
+			strncpy_s(g_config.board_serial, _countof(g_config.board_serial), value, _TRUNCATE);
+			DebugOutput("Config: WMI board serial set to %s.\n", g_config.board_serial);
+		}
+		else if (!stricmp(key, "wmi-disk-model")) {
+			strncpy_s(g_config.disk_model, _countof(g_config.disk_model), value, _TRUNCATE);
+			DebugOutput("Config: WMI disk model set to %s.\n", g_config.disk_model);
+		}
+		else if (!stricmp(key, "wmi-disk-serial")) {
+			strncpy_s(g_config.disk_serial, _countof(g_config.disk_serial), value, _TRUNCATE);
+			DebugOutput("Config: WMI disk serial set to %s.\n", g_config.disk_serial);
+		}
+		else if (!stricmp(key, "wmi-bios-vendor")) {
+			strncpy_s(g_config.bios_vendor, _countof(g_config.bios_vendor), value, _TRUNCATE);
+			DebugOutput("Config: WMI BIOS vendor set to %s.\n", g_config.bios_vendor);
+		}
+		else if (!stricmp(key, "wmi-bios-serial")) {
+			strncpy_s(g_config.bios_serial, _countof(g_config.bios_serial), value, _TRUNCATE);
+			DebugOutput("Config: WMI BIOS serial set to %s.\n", g_config.bios_serial);
+		}
 		else if (!stricmp(key, "watchdog")) {
 			g_config.watchdog = value[0] == '1';
 			if (g_config.watchdog)
@@ -1479,6 +1531,14 @@ void parse_config_line(char* line)
 		else if (!stricmp(key, "sleep-skip-seconds")) {
 			g_config.sleep_skip_seconds = (int)strtoul(value, NULL, 10);
 			DebugOutput("Config: Sleep skip seconds set to %d.\n", g_config.sleep_skip_seconds);
+		}
+		else if (!stricmp(key, "go-hooks") || !stricmp(key, "go_hooks")) {
+			g_config.go_hooks = value[0] == '1';
+			if (g_config.go_hooks) {
+				g_config.debugger = 1;
+				g_config.yarascan = 1;
+				DebugOutput("Config: Go symbol recovery and breakpoint hooks enabled.\n");
+			}
 		}
 		else if (!stricmp(key, "monitor")) {
 			DWORD pid = (unsigned int)strtoul(value, NULL, 10);
@@ -1527,7 +1587,15 @@ void read_config(void)
 	g_config.loaderlock_scans = 1;
 	g_config.spoofed_cpu_count = SPOOFED_CPU_CORE_NUM;
 	g_config.syscall = 1;
+	strncpy_s(g_config.board_vendor, _countof(g_config.board_vendor), "ASUSTeK COMPUTER INC.", _TRUNCATE);
+	strncpy_s(g_config.board_product, _countof(g_config.board_product), "PRIME Z390-A", _TRUNCATE);
+	strncpy_s(g_config.board_serial, _countof(g_config.board_serial), "190442345001294", _TRUNCATE);
+	strncpy_s(g_config.disk_model, _countof(g_config.disk_model), "Samsung SSD 860 EVO 500GB", _TRUNCATE);
+	strncpy_s(g_config.disk_serial, _countof(g_config.disk_serial), "S3Y1NX0K412941X", _TRUNCATE);
+	strncpy_s(g_config.bios_vendor, _countof(g_config.bios_vendor), "American Megatrends Inc.", _TRUNCATE);
+	strncpy_s(g_config.bios_serial, _countof(g_config.bios_serial), "System Serial Number", _TRUNCATE);
 	g_config.sleep_skip_seconds = 10;
+	g_config.go_hooks = 0;
 	g_config.watchdog = 0;
 	g_config.watchdog_interval = 5000;
 
@@ -1541,13 +1609,15 @@ void read_config(void)
 
 	// look for the config in monitor directory
 	memset(g_config.analyzer, 0, MAX_PATH);
-	strncpy(g_config.analyzer, our_dll_path, strlen(our_dll_path));
+	strncpy(g_config.analyzer, our_dll_path, ARRAYSIZE(g_config.analyzer) - 1);
 	char *p = strrchr(g_config.analyzer, '\\');
 	if (p)
 		*p = '\0'; // remove filename
-	sprintf(config_fname, "%s\\%u.ini", g_config.analyzer, GetCurrentProcessId());
+	_snprintf(config_fname, sizeof(config_fname) - 1, "%s\\%u.ini", g_config.analyzer, GetCurrentProcessId());
+	config_fname[sizeof(config_fname) - 1] = '\0';
 
-	strcpy(g_config.results, g_config.analyzer);
+	strncpy(g_config.results, g_config.analyzer, ARRAYSIZE(g_config.results) - 1);
+	g_config.results[ARRAYSIZE(g_config.results) - 1] = '\0';
 
 	fp = fopen(config_fname, "r");
 
@@ -1584,7 +1654,7 @@ void read_config(void)
 
 	if (!wcslen(g_config.w_pythonpath)) {
 		char* DummyString = "default";
-		strncpy(g_config.pythonpath, DummyString, strlen(DummyString));
+		strncpy(g_config.pythonpath, DummyString, ARRAYSIZE(g_config.pythonpath) - 1);
 		for (unsigned int i = 0; i < ARRAYSIZE(g_config.pythonpath); i++)
 			g_config.w_pythonpath[i] = (wchar_t)(unsigned short)g_config.pythonpath[i];
 		DebugOutput("Python path defaulted to '%ws'.\n", g_config.w_pythonpath);
@@ -1595,7 +1665,8 @@ void read_config(void)
 
 	if (g_config.tlsdump) {
 		g_config.syscall = 0;
-		g_config.debugger = 0;
+		if (!g_config.go_hooks)
+			g_config.debugger = 0;
 		g_config.procdump = 0;
 		g_config.procmemdump = 0;
 		g_config.dump_limit = DUMP_LIMIT;
@@ -1603,7 +1674,8 @@ void read_config(void)
 		g_config.injection = 0;
 		g_config.unpacker = 0;
 		g_config.api_rate_cap = 0;
-		g_config.yarascan = 0;
+		if (!g_config.go_hooks)
+			g_config.yarascan = 0;
 		g_config.amsidump = 0;
 		g_config.bp0 = 0;
 		g_config.bp1 = 0;

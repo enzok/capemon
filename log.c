@@ -56,7 +56,12 @@ HANDLE g_log_handle;
 static bson g_bson[1];
 static char g_istr[4];
 
-static char logtbl_explained[256] = {0};
+// One slot per distinct LOQ call site. _index (log.h) starts after the
+// predefined IDs and is incremented once per site that actually runs, so
+// the bound is the number of LOQ sites in the tree (~750), not 256.
+// Overflowing this array wrote into g_log_index/g_bson/g_istr below it.
+#define LOGTBL_EXPLAINED_MAX 4096
+static char logtbl_explained[LOGTBL_EXPLAINED_MAX] = {0};
 
 #define LOG_ID_PROCESS 0
 #define LOG_ID_THREAD 1
@@ -92,9 +97,18 @@ static HANDLE g_logwatcher_thread_handle;
 static HANDLE g_log_flush;
 
 extern int process_shutting_down;
+extern void DebugOutput(_In_ LPCTSTR lpOutputString, ...);
+
+// Consecutive failed/zero-length writes tolerated before the pending buffer is dropped
+#define LOG_WRITE_MAX_RETRIES 5
+static volatile LONG g_log_dropped_bytes;
 
 static void _send_log(void)
 {
+	int failures = 0;
+	LONG dropped = 0;
+
+	hook_disable();
 	EnterCriticalSection(&g_writing_log_buffer_mutex);
 	while (g_idx > 0) {
 		int written = -1;
@@ -118,8 +132,18 @@ static void _send_log(void)
 			}
 		}
 
-		if (written < 0)
-			continue;
+		if (written <= 0) {
+			// Transient write failure (pipe full/closed): retry a few times, then drop the pending bytes rather
+			// than spinning forever while holding g_writing_log_buffer_mutex
+			if (++failures < LOG_WRITE_MAX_RETRIES) {
+				Sleep(1);
+				continue;
+			}
+			dropped = g_idx;
+			g_idx = 0;
+			break;
+		}
+		failures = 0;
 
 		// if this call didn't write the entire buffer, then we have to move
 		// around some stuff in the buffer
@@ -131,6 +155,12 @@ static void _send_log(void)
 		g_idx -= written;
 	}
 	LeaveCriticalSection(&g_writing_log_buffer_mutex);
+
+	if (dropped) {
+		LONG total = InterlockedExchangeAdd(&g_log_dropped_bytes, dropped) + dropped;
+		DebugOutput("_send_log: log write failed %d times, dropped %d bytes (%d total).\n", failures, dropped, total);
+	}
+	hook_enable();
 }
 
 static DWORD WINAPI _log_thread(LPVOID param)
@@ -598,7 +628,7 @@ void loq(int index, const char *category, const char *name,
 		}
 	}
 
-	if (logtbl_explained[index] == 0) {
+	if (index >= 0 && index < LOGTBL_EXPLAINED_MAX && logtbl_explained[index] == 0) {
 		const char * pname;
 		bson b[1];
 

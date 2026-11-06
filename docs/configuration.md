@@ -78,6 +78,13 @@ They are typically defined in the analysis configuration file (e.g., `config.ini
 | `fake-rdtsc` | Boolean | Enable fake RDTSC (Read Time-Stamp Counter) results. |
 | `nop-rdtscp` | Boolean | NOP (No Operation) the RDTSCP instruction. |
 | `cpu-count` | Integer | Spoof the number of CPU cores (default: 4). |
+| `wmi-board-vendor` | String | Spoof the motherboard manufacturer returned via WMI Win32_BaseBoard queries (default: "ASUSTeK COMPUTER INC."). |
+| `wmi-board-product` | String | Spoof the motherboard product model returned via WMI Win32_BaseBoard queries (default: "PRIME Z390-A"). |
+| `wmi-board-serial` | String | Spoof the motherboard serial number returned via WMI Win32_BaseBoard queries (default: "190442345001294"). |
+| `wmi-disk-model` | String | Spoof the physical disk drive model returned via WMI Win32_DiskDrive queries (default: "Samsung SSD 860 EVO 500GB"). |
+| `wmi-disk-serial` | String | Spoof the physical disk drive serial number returned via WMI Win32_DiskDrive queries (default: "S3Y1NX0K412941X"). |
+| `wmi-bios-vendor` | String | Spoof the BIOS manufacturer returned via WMI Win32_BIOS queries (default: "American Megatrends Inc."). |
+| `wmi-bios-serial` | String | Spoof the BIOS serial number returned via WMI Win32_BIOS queries (default: "System Serial Number"). |
 | `ntdll-protect` | Boolean | Enable write protection on `ntdll.dll` code (enabled by default). |
 | `ntdll-unhook` | Boolean | Enable protection against `ntdll` unhooking (via `NtReadFile`). |
 | `ntdll-remap` | Boolean | Enable `ntdll` remapping protection. |
@@ -120,6 +127,8 @@ They are typically defined in the analysis configuration file (e.g., `config.ini
 | `softbpmode` | Integer | Execution mode behavior for software breakpoints. |
 | `break-on-return` | List | Colon-separated list of APIs to break on return. |
 | `break-on-jit` | Boolean | Break on .NET JIT compiled native code. |
+| `dotnet-api-trace` | Boolean | Log calls to an allowlist of .NET BCL methods (network, process, loader, reflection, crypto, filesystem, registry) as `DotNetApi` behaviour records in their respective categories, with decoded string/byte[] arguments; `Assembly.Load(byte[])` payloads are dumped as `DOTNET_ASSEMBLY`. The monitor disables precompiled BCL images (NGEN / ReadyToRun) in the target process at start so every method is JIT compiled and visible. Implies `debugger`. |
+| `dotnet-api-strings` | Boolean | With `dotnet-api-trace`, also log `Convert.FromBase64String` and `Encoding.GetString` (high volume). |
 | `idbg` | Boolean | Enable interactive remote debugger interface (CAPEsolo internal). |
 | `trace-all` | Boolean | Enable full execution tracing. |
 | `trace-into-api` | List | Colon-separated list of APIs to trace into. |
@@ -153,3 +162,4 @@ They are typically defined in the analysis configuration file (e.g., `config.ini
 | Option | Value Type | Description |
 | :--- | :--- | :--- |
 | `wowmon` | Boolean | Enable Heaven's Gate monitoring in wow64 processes |
+| `go-hooks` | Boolean | Enable Go dynamic pclntab symbol recovery, buildinfo extraction, and breakpoint tracing (beta, off by default). Triggered by the internal `golang` YARA rule on the main image and on every region scanned by the unpacking engine (e.g. UPX-unpacked images); requires `yarascan` (default on) and the debugger. |

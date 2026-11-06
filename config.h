@@ -310,6 +310,10 @@ struct _g_config {
 	char break_on_return[MAX_PATH];
 	BOOLEAN break_on_return_set;
 	BOOLEAN break_on_jit;
+	// .NET API tracing (hook_dotnet_api.c): behaviour-log records for allowlisted BCL methods
+	BOOLEAN dotnet_api_trace;
+	// also trace the high-volume string helpers (Convert.FromBase64String, Encoding.GetString)
+	BOOLEAN dotnet_api_strings;
 
 	// debugger breakpoints
 	PVOID bp0, bp1, bp2, bp3;
@@ -333,7 +337,7 @@ struct _g_config {
 	int softbpmode;
 	int sysbpmode;
 	// search string
-	char *str[MAX_PATH];
+	char str[MAX_PATH];
 
 	int trace_all;
 	int step_out;
@@ -345,7 +349,15 @@ struct _g_config {
 	int trace_times;
 	char *trace_into_api[EXCLUSION_MAX];
 	int hook_watch;
+	char board_vendor[128];
+	char board_product[128];
+	char board_serial[128];
+	char disk_model[128];
+	char disk_serial[128];
+	char bios_vendor[128];
+	char bios_serial[128];
 	int sleep_skip_seconds;
+	int go_hooks;
 	int watchdog;
 	int watchdog_interval;
 };

@@ -904,27 +904,64 @@ BOOL file_exists(const OBJECT_ATTRIBUTES *obj)
 	return FALSE;
 }
 
-DWORD loaded_dlls;
-struct dll_range dll_ranges[MAX_DLLS];
+// DLL load/unload notifications arrive on arbitrary target threads while
+// is_in_dll_range is read from the hook path (once per backtrace frame).
+// Both writers and readers are lock-free:
+//
+//   - A slot's 'start' transitions 0 -> DllBase at most once via CAS, so a
+//     reader can never observe 'start' from one module and 'end' from another.
+//   - 'end' is the validity marker (0 while unpopulated or retired).
+//   - Readers load 'start' and 'end' into locals and require start != 0 &&
+//     addr >= start && addr < end.
+volatile LONG loaded_dlls;
+volatile struct dll_range dll_ranges[MAX_DLLS];
 
 void add_dll_range(ULONG_PTR start, ULONG_PTR end)
 {
-	DWORD tmp_loaded_dlls = loaded_dlls;
-	if (tmp_loaded_dlls >= MAX_DLLS)
-		return;
-	if (is_in_dll_range(start))
-		return;
-	dll_ranges[tmp_loaded_dlls].start = start;
-	dll_ranges[tmp_loaded_dlls].end = end;
+	LONG i, cur_count;
 
-	loaded_dlls++;
+	if (!start || start >= end)
+		return;
+
+	for (i = 0; i < MAX_DLLS; i++) {
+		ULONG_PTR slot_start = dll_ranges[i].start;
+		ULONG_PTR slot_end = dll_ranges[i].end;
+
+		if (slot_start != 0) {
+			if (start >= slot_start && start < slot_end)
+				return;
+			if (slot_start != start)
+				continue;
+		}
+		else {
+			ULONG_PTR prev = (ULONG_PTR)InterlockedCompareExchangePointer(
+				(PVOID volatile *)&dll_ranges[i].start, (PVOID)start, NULL);
+			if (prev != 0 && prev != start)
+				continue;
+		}
+
+		InterlockedExchangePointer((PVOID volatile *)&dll_ranges[i].end, (PVOID)end);
+
+		while ((cur_count = loaded_dlls) <= i) {
+			if (InterlockedCompareExchange(&loaded_dlls, i + 1, cur_count) == cur_count)
+				break;
+		}
+		return;
+	}
 }
 
 BOOL is_in_dll_range(ULONG_PTR addr)
 {
-	DWORD i;
-	for (i = 0; i < loaded_dlls; i++) {
-		if (addr >= dll_ranges[i].start && addr < dll_ranges[i].end)
+	LONG count = loaded_dlls;
+	LONG i;
+
+	if (count > MAX_DLLS)
+		count = MAX_DLLS;
+
+	for (i = 0; i < count; i++) {
+		ULONG_PTR start = dll_ranges[i].start;
+		ULONG_PTR end = dll_ranges[i].end;
+		if (start && addr >= start && addr < end)
 			return TRUE;
 	}
 	return FALSE;
@@ -932,16 +969,20 @@ BOOL is_in_dll_range(ULONG_PTR addr)
 
 BOOL remove_dll_range(ULONG_PTR addr)
 {
-    DWORD i;
-    for (i = 0; i < loaded_dlls; i++) {
-        if (addr < dll_ranges[i].start || addr >= dll_ranges[i].end)
-            continue;
-		dll_ranges[i] = dll_ranges[loaded_dlls - 1];
-		dll_ranges[loaded_dlls - 1].start = 0;
-		dll_ranges[loaded_dlls - 1].end = 0;
-		loaded_dlls--;
+	LONG count = loaded_dlls;
+	LONG i;
+
+	if (count > MAX_DLLS)
+		count = MAX_DLLS;
+
+	for (i = 0; i < count; i++) {
+		ULONG_PTR start = dll_ranges[i].start;
+		ULONG_PTR end = dll_ranges[i].end;
+		if (!start || addr < start || addr >= end)
+			continue;
+		InterlockedExchangePointer((PVOID volatile *)&dll_ranges[i].end, NULL);
 		return TRUE;
-    }
+	}
 	return FALSE;
 }
 
@@ -1282,7 +1323,8 @@ char *ensure_absolute_ascii_path(char *out, const char *in)
 		memcpy(nonexistent + nonexistentidx, pathcomponent, pathcomponentlen * sizeof(char));
 		*pathcomponent = '\0';
 	}
-	strncat(out, nonexistent + nonexistentidx, MAX_PATH - strlen(out));
+	// strncat always appends a NUL, so the bound is one less than the space
+	strncat(out, nonexistent + nonexistentidx, MAX_PATH - strlen(out) - 1);
 	goto out;
 
 normal_copy:
@@ -1298,7 +1340,8 @@ out:
 		memcpy(out, sysnativedir_a, sysnativedir_len);
 	}
 	out[MAX_PATH - 1] = '\0';
-	if (out[1] == ':' && out[2] == '\\')
+	// the SEH path only sets out[0], so out[1..2] may be uninitialised
+	if (out[0] && out[1] == ':' && out[2] == '\\')
 		out[0] = toupper(out[0]);
 
 	set_lasterrors(&lasterror);
@@ -1369,6 +1412,7 @@ wchar_t *ensure_absolute_unicode_path(wchar_t *out, const wchar_t *in)
 		wchar_t stack_tmpout2[2048];
 		wchar_t *tmpout2 = stack_tmpout2;
 		BOOL allocated_tmpout2 = FALSE;
+		unsigned int tmpout2_size = 2048;
 		wchar_t *retstr = get_matching_unicode_specialname(inadj, &matchlen);
 		if (retstr == NULL)
 			goto normal_copy;
@@ -1381,10 +1425,13 @@ wchar_t *ensure_absolute_unicode_path(wchar_t *out, const wchar_t *in)
 				allocated_tmpout2 = TRUE;
 			}
 		}
+		tmpout2_size = (path_buf_size > 2048 && !allocated_tmpout2) ? 2048 : path_buf_size;
 
+		// wcsncat's third argument is the count to append, not the buffer
+		// size, and tmpout2 already holds 4 + wcslen(retstr) characters
 		wcscpy(tmpout2, L"\\\\?\\");
-		wcscat(tmpout2, retstr);
-		wcsncat(tmpout2, inadj + matchlen, path_buf_size - 4 - 3);
+		wcsncat(tmpout2, retstr, tmpout2_size - 5);
+		wcsncat(tmpout2, inadj + matchlen, tmpout2_size - 1 - lstrlenW(tmpout2));
 		if (!GetFullPathNameW(tmpout2, path_buf_size, tmpout, NULL)) {
 			if (allocated_tmpout2) free(tmpout2);
 			goto normal_copy;
@@ -1395,6 +1442,7 @@ wchar_t *ensure_absolute_unicode_path(wchar_t *out, const wchar_t *in)
 		wchar_t stack_tmpout2[2048];
 		wchar_t *tmpout2 = stack_tmpout2;
 		BOOL allocated_tmpout2 = FALSE;
+		unsigned int tmpout2_size = 2048;
 		if (path_buf_size > 2048) {
 			tmpout2 = malloc(path_buf_size * sizeof(wchar_t));
 			if (tmpout2 == NULL) {
@@ -1403,9 +1451,10 @@ wchar_t *ensure_absolute_unicode_path(wchar_t *out, const wchar_t *in)
 				allocated_tmpout2 = TRUE;
 			}
 		}
+		tmpout2_size = (path_buf_size > 2048 && !allocated_tmpout2) ? 2048 : path_buf_size;
 
 		wcscpy(tmpout2, L"\\\\?\\");
-		wcsncat(tmpout2, inadj, path_buf_size - 4);
+		wcsncat(tmpout2, inadj, tmpout2_size - 5);
 		if (!GetFullPathNameW(tmpout2, path_buf_size, tmpout, NULL)) {
 			if (allocated_tmpout2) free(tmpout2);
 			goto normal_copy;
@@ -1434,11 +1483,13 @@ wchar_t *ensure_absolute_unicode_path(wchar_t *out, const wchar_t *in)
 		if (pathcomponent == NULL)
 			goto normal_copy;
 		pathcomponentlen = lstrlenW(pathcomponent);
+		if (pathcomponentlen > nonexistentidx)
+			goto normal_copy;
 		nonexistentidx -= pathcomponentlen;
 		memcpy(nonexistent + nonexistentidx, pathcomponent, pathcomponentlen * sizeof(wchar_t));
 		*pathcomponent = L'\0';
 	}
-	wcsncat(out, nonexistent + nonexistentidx, path_buf_size - lstrlenW(out));
+	wcsncat(out, nonexistent + nonexistentidx, path_buf_size - 1 - lstrlenW(out));
 
 	if (!wcsncmp(out, L"\\\\?\\", 4))
 		memmove(out, out + 4, (lstrlenW(out) + 1 - 4) * sizeof(wchar_t));
@@ -1452,7 +1503,7 @@ wchar_t *ensure_absolute_unicode_path(wchar_t *out, const wchar_t *in)
 
 globalroot_copy:
 	wcscpy(out, L"\\??\\");
-	wcsncat(out, inadj, path_buf_size - 4);
+	wcsncat(out, inadj, path_buf_size - 5);
 	goto out;
 
 normal_copy:
@@ -1465,7 +1516,8 @@ out:
 		free(tmpout);
 	if (allocated_nonexistent && nonexistent)
 		free(nonexistent);
-	if (out[1] == L':' && out[2] == L'\\')
+	// the SEH path only sets out[0], so out[1..2] may be uninitialised
+	if (out[0] && out[1] == L':' && out[2] == L'\\')
 		out[0] = toupper(out[0]);
 
 	set_lasterrors(&lasterror);

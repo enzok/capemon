@@ -135,6 +135,7 @@ extern int path_is_system(const wchar_t *path_w);
 extern BOOL is_in_dll_range(ULONG_PTR addr);
 extern BOOL inside_hook(LPVOID Address);
 extern hook_info_t *hook_info();
+extern BOOL hook_get_orig_stack_bounds(ULONG_PTR *bottom, ULONG_PTR *top);
 extern ULONG_PTR base_of_dll_of_interest;
 extern wchar_t *our_process_path_w;
 extern wchar_t *our_commandline;
@@ -1404,12 +1405,15 @@ BOOL TrackExecution(PVOID CIP)
 	if (is_in_dll_range((ULONG_PTR)CIP) || inside_hook(CIP))
 		return FALSE;
 
+	hook_disable();
+
 	AllocationBase = GetAllocationBase(CIP);
 	if (!AllocationBase)
 	{
 #ifdef DEBUG_COMMENTS
 		DebugOutput("TrackExecution: Failed to add address region for 0x%p to tracked regions list (thread %d).\n", CIP, GetCurrentThreadId());
 #endif
+		hook_enable();
 		return FALSE;
 	}
 
@@ -1420,12 +1424,14 @@ BOOL TrackExecution(PVOID CIP)
 		if (!TrackedRegion)
 		{
 			DebugOutput("TrackExecution: Failed to add region at 0x%p to tracked regions list (address 0x%p, thread %d).\n", AllocationBase, CIP, GetCurrentThreadId());
+			hook_enable();
 			return FALSE;
 		}
 		DebugOutput("TrackExecution: Added region at 0x%p to tracked regions list (address 0x%p, thread %d).\n", AllocationBase, CIP, GetCurrentThreadId());
 		TrackedRegion->Caller = CIP;
 		ProcessTrackedRegion(TrackedRegion);
 	}
+	hook_enable();
 	return TRUE;
 }
 
@@ -3006,10 +3012,13 @@ end:
 BOOL DumpStackRegion(void)
 //**************************************************************************************
 {
-	SIZE_T StackSize = (SIZE_T)(get_stack_top() - get_stack_bottom());
+	ULONG_PTR bottom = get_stack_bottom();
+	ULONG_PTR top = get_stack_top();
+	hook_get_orig_stack_bounds(&bottom, &top);
+	SIZE_T StackSize = (SIZE_T)(top - bottom);
 	CapeMetaData->DumpType = STACK_REGION;
-	CapeMetaData->Address = (PVOID)get_stack_bottom();
-	return DumpMemory((PVOID)get_stack_bottom(), StackSize);
+	CapeMetaData->Address = (PVOID)bottom;
+	return DumpMemory((PVOID)bottom, StackSize);
 }
 
 //**************************************************************************************
@@ -3464,6 +3473,28 @@ int DumpCurrentProcess()
 }
 
 //**************************************************************************************
+BOOL ReserveDotNetCacheDump(void)
+//**************************************************************************************
+{
+	LONG Count;
+
+	do {
+		Count = (LONG)DotNetCacheDumpCount;
+		if ((unsigned int)Count >= g_config.jit_dumps)
+			return FALSE;
+	} while (InterlockedCompareExchange((volatile LONG *)&DotNetCacheDumpCount, Count + 1, Count) != Count);
+
+	return TRUE;
+}
+
+//**************************************************************************************
+void ReleaseDotNetCacheDump(void)
+//**************************************************************************************
+{
+	InterlockedDecrement((volatile LONG *)&DotNetCacheDumpCount);
+}
+
+//**************************************************************************************
 void DumpInterestingRegions(MEMORY_BASIC_INFORMATION MemInfo)
 //**************************************************************************************
 {
@@ -3490,6 +3521,9 @@ void DumpInterestingRegions(MEMORY_BASIC_INFORMATION MemInfo)
 		DumpImageInCurrentProcess(MemInfo.BaseAddress);
 	}
 
+	// g_dotnet_jit is a lock-free set (lookup.c): lookup_get is safe against the
+	// compileMethod hook adding to it concurrently. The jit_dumps budget is
+	// shared with that hook and claimed atomically via ReserveDotNetCacheDump().
 	if (lookup_get(&g_dotnet_jit, (ULONG_PTR)MemInfo.BaseAddress, 0))
 	{
 		CapeMetaData->ModulePath = NULL;
@@ -3501,15 +3535,14 @@ void DumpInterestingRegions(MEMORY_BASIC_INFORMATION MemInfo)
 #endif
 		CapeMetaData->Address = MemInfo.BaseAddress;
 
-		if (DotNetCacheDumpCount < g_config.jit_dumps && DumpMemory(MemInfo.BaseAddress, GetAccessibleSize(MemInfo.BaseAddress)))
-		{
-			DebugOutput("DumpInterestingRegions: Dumped .NET JIT native cache at 0x%p.\n", MemInfo.BaseAddress);
-			DotNetCacheDumpCount++;
-		}
-		else if (g_config.jit_dumps && DotNetCacheDumpCount >= g_config.jit_dumps)
-			DebugOutput("DumpInterestingRegions: .NET JIT native cache dump limit hit: %d", g_config.jit_dumps);
-		else if (!g_config.jit_dumps)
+		if (!g_config.jit_dumps)
 			DebugOutput("DumpInterestingRegions: Skipping .NET JIT native cache at 0x%p (jit-dumps=0)\n", MemInfo.BaseAddress);
+		else if (!ReserveDotNetCacheDump())
+			DebugOutput("DumpInterestingRegions: .NET JIT native cache dump limit hit: %d", g_config.jit_dumps);
+		else if (DumpMemory(MemInfo.BaseAddress, GetAccessibleSize(MemInfo.BaseAddress)))
+			DebugOutput("DumpInterestingRegions: Dumped .NET JIT native cache at 0x%p.\n", MemInfo.BaseAddress);
+		else
+			ReleaseDotNetCacheDump();
 	}
 }
 
@@ -3872,8 +3905,16 @@ void CAPE_post_init()
 #ifdef DEBUG_COMMENTS
 		DebugOutput("Post-init: Debugger initialised.\n");
 #endif
-		if (!g_config.base_on_apiname[0] && !loader_is_allowed(our_process_name))
+		if (!g_config.base_on_apiname[0] && !loader_is_allowed(our_process_name)) {
 			SetInitialBreakpoints(GetModuleHandle(NULL));
+			
+			// Go modules found by the init-time YARA scan (internal 'golang' rule) are instrumented now that the
+			// debugger is up; later (e.g. unpacked) modules are handled directly from YaraCallback
+			if (g_config.go_hooks) {
+				extern void GoProcessPending(void);
+				GoProcessPending();
+			}
+		}
 	}
 #ifdef DEBUG_COMMENTS
 	else if (g_config.debugger)
