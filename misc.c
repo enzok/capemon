@@ -967,6 +967,21 @@ BOOL is_in_dll_range(ULONG_PTR addr)
 	return FALSE;
 }
 
+static BOOL base_dll_matches_coverage_module(const UNICODE_STRING *base_name, const wchar_t *cov_mod)
+{
+	size_t base_chars, cov_chars;
+
+	if (!base_name || !base_name->Buffer || !cov_mod)
+		return FALSE;
+	base_chars = base_name->Length / sizeof(WCHAR);
+	cov_chars = wcslen(cov_mod);
+	if (base_chars == cov_chars)
+		return !_wcsnicmp(base_name->Buffer, cov_mod, cov_chars);
+	if (base_chars == cov_chars + 4 && !_wcsnicmp(base_name->Buffer + cov_chars, L".dll", 4))
+		return !_wcsnicmp(base_name->Buffer, cov_mod, cov_chars);
+	return FALSE;
+}
+
 BOOL remove_dll_range(ULONG_PTR addr)
 {
 	LONG count = loaded_dlls;
@@ -988,6 +1003,25 @@ BOOL remove_dll_range(ULONG_PTR addr)
 
 ULONG_PTR base_of_dll_of_interest;
 
+static BOOL copy_module_directory(const UNICODE_STRING *full, const UNICODE_STRING *base, UNICODE_STRING *directory)
+{
+    // UNICODE_STRING lengths are bytes, including on 64-bit Windows.
+    memset(directory, 0, sizeof(*directory));
+    if (!full->Buffer || !base->Buffer || full->Length < base->Length ||
+        full->Length % sizeof(WCHAR) || base->Length % sizeof(WCHAR))
+        return FALSE;
+    size_t bytes = full->Length - base->Length;
+    if (bytes > 0xffff - sizeof(WCHAR))
+        return FALSE;
+    directory->Buffer = calloc(1, bytes + sizeof(WCHAR));
+    if (!directory->Buffer)
+        return FALSE;
+    directory->Length = (USHORT)bytes;
+    directory->MaximumLength = (USHORT)(bytes + sizeof(WCHAR));
+    memcpy(directory->Buffer, full->Buffer, bytes);
+    return TRUE;
+}
+
 void add_all_dlls_to_dll_ranges(void)
 {
 	LDR_DATA_TABLE_ENTRY * mod;
@@ -999,9 +1033,8 @@ void add_all_dlls_to_dll_ranges(void)
 	pHeadEntry = &peb->LoaderData->InLoadOrderModuleList;
 	pListEntry = pHeadEntry->Flink;
 	mod = CONTAINING_RECORD(pListEntry, LDR_DATA_TABLE_ENTRY, InLoadOrderModuleList);
-	ProcessPath.MaximumLength = ProcessPath.Length = mod->FullDllName.Length - mod->BaseDllName.Length;
-	ProcessPath.Buffer = calloc(ProcessPath.Length + 1, sizeof(WCHAR));
-	memcpy(ProcessPath.Buffer, mod->FullDllName.Buffer, ProcessPath.Length * sizeof(WCHAR));
+	if (!copy_module_directory(&mod->FullDllName, &mod->BaseDllName, &ProcessPath))
+		return;
 
 	// skip the base image
 	for (pListEntry = pHeadEntry->Flink->Flink;
@@ -1009,29 +1042,30 @@ void add_all_dlls_to_dll_ranges(void)
 		pListEntry = pListEntry->Flink)
 	{
 		mod = CONTAINING_RECORD(pListEntry, LDR_DATA_TABLE_ENTRY, InLoadOrderModuleList);
-		ModulePath.MaximumLength = ModulePath.Length = mod->FullDllName.Length - mod->BaseDllName.Length;
-		ModulePath.Buffer = calloc(ModulePath.Length + 1, sizeof(WCHAR));
-		memcpy(ModulePath.Buffer, mod->FullDllName.Buffer, ModulePath.Length * sizeof(WCHAR));
+		if (!copy_module_directory(&mod->FullDllName, &mod->BaseDllName, &ModulePath))
+			continue;
 		// skip dlls in same directory as exe
-		if (!path_is_system(ModulePath.Buffer) && pRtlEqualUnicodeString(&ProcessPath, &ModulePath, FALSE) || (ULONG_PTR)mod->BaseAddress == base_of_dll_of_interest) {
+		if ((!path_is_system(ModulePath.Buffer) && pRtlEqualUnicodeString(&ProcessPath, &ModulePath, TRUE)) || (ULONG_PTR)mod->BaseAddress == base_of_dll_of_interest) {
 			DebugOutput("add_all_dlls_to_dll_ranges: skipping %ws", ModulePath.Buffer);
 			free(ModulePath.Buffer);
 			continue;
 		}
+		BOOL skip_module = FALSE;
 		// skip dlls in 'coverage_modules'
 		for (unsigned int i = 0; i < ARRAYSIZE(g_config.coverage_modules); i++) {
 			if (!g_config.coverage_modules[i])
 				break;
-			if (!wcsnicmp(mod->BaseDllName.Buffer, g_config.coverage_modules[i], wcslen(g_config.coverage_modules[i]))) {
-				free(ModulePath.Buffer);
-				goto exit;
+			if (base_dll_matches_coverage_module(&mod->BaseDllName, g_config.coverage_modules[i])) {
+				skip_module = TRUE;
+				break;
 			}
 		}
 		free(ModulePath.Buffer);
+		if (skip_module)
+			continue;
 		add_dll_range((ULONG_PTR)mod->BaseAddress, (ULONG_PTR)mod->BaseAddress + mod->SizeOfImage);
 	}
 
-exit:
 	free(ProcessPath.Buffer);
 }
 
